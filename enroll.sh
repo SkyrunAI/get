@@ -1,13 +1,16 @@
 #!/bin/sh
-# TS_AUTHKEY=… curl -fsSL https://raw.githubusercontent.com/SkyrunAI/get/main/enroll.sh | sh -s <user@address>
+# curl -fsSL https://raw.githubusercontent.com/SkyrunAI/get/main/enroll.sh | TS_AUTHKEY=… FLEET=… sh -s <user@address>
 #
-# Enrol a Jetson from your own machine. You are on the tailnet and the board is
+# Enrol a board from your own machine. You are on the tailnet and the board is
 # not, so you are how the key reaches it: this ssh's in over the local network
 # and runs jetson.sh there with the key in its environment.
 #
+# FLEET is the host:port of the fleet server the board is handed to once it
+# has joined. You say which; nothing here names one.
+#
 # The board keeps the key, root-only, and that is the only thing it keeps.
 # Tailscale deletes a node while its board is off, and the board needs the key
-# to log in again on its own (rookery2#274).
+# to log in again on its own.
 #
 # The key is read from your environment and never passed as an argument: argv is
 # world-readable through /proc, and this key enrols a node as tag:vehicle.
@@ -18,8 +21,9 @@ set -eu
 
 JETSON=https://raw.githubusercontent.com/SkyrunAI/get/main/jetson.sh
 
-[ $# -eq 1 ] || { echo "usage: enroll.sh <user@address>, with TS_AUTHKEY set" >&2; exit 1; }
+[ $# -eq 1 ] || { echo "usage: enroll.sh <user@address>, with TS_AUTHKEY and FLEET set" >&2; exit 1; }
 [ -n "${TS_AUTHKEY:-}" ] || { echo "TS_AUTHKEY is unset" >&2; exit 1; }
+[ -n "${FLEET:-}" ] || { echo "FLEET is unset: the fleet server's host:port" >&2; exit 1; }
 
 # The board's own login, then sudo: L4T ships a named user and Ubuntu locks
 # root, so there is nothing to log into as root until the board is on the
@@ -42,6 +46,6 @@ fi
 
 {
     printf '%s' "$password"
-    printf "TS_AUTHKEY='%s'\nexport TS_AUTHKEY\n" "$TS_AUTHKEY"
+    printf "TS_AUTHKEY='%s'\nFLEET='%s'\nexport TS_AUTHKEY FLEET\n" "$TS_AUTHKEY" "$FLEET"
     curl -fsSL "$JETSON"
 } | ssh ${SSH_OPTS:-} "$1" "$elevate"

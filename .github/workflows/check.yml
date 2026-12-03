@@ -18,9 +18,13 @@ jobs:
         run: |
           for s in *.sh; do sh -n "$s"; done
 
-      # A disposable board, like the ones rookery2's suites use: the test
-      # writes /etc/skyrun and /usr/local/sbin.
-      - name: a key that will not join never replaces one that works
+      # This repo is public. The person enrolling says which server.
+      - name: nothing here names a tailnet host
+        run: |
+          ! grep -n 'ts\.net' *.sh
+
+      # A disposable board: the test writes /etc/skyrun.
+      - name: a key that will not join never replaces one that works, and a joined board is handed over
         run: |
           docker run --rm -v "$PWD:/repo:ro" debian:trixie-slim \
             sh -c 'apt-get update -qq >/dev/null &&

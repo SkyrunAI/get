@@ -1,43 +1,17 @@
 #!/bin/sh
-# curl -fsSL https://raw.githubusercontent.com/SkyrunAI/get/main/jetson.sh | sh
+# curl -fsSL https://raw.githubusercontent.com/SkyrunAI/get/main/jetson.sh | TS_AUTHKEY=… FLEET=… sh
 #
-# Enrol a Jetson into rookery2. A Jetson arrives with L4T already on it, so
-# there is nothing to bake; this does the same job on the running board.
+# Put a board on the tailnet and hand it over. It installs Tailscale, joins
+# with the key in TS_AUTHKEY, then asks the server in FLEET for a start script
+# and runs it. Everything after the join belongs to that server.
 #
-# It takes no vehicle name. The serial is the join key, and the update reads it
-# off the silicon. A board becomes a vehicle when a manifest claims that serial.
-#
-# Everything this does is a prerequisite for running an update. The update owns
-# the rest, so that enrolment is described in one place and this stays short.
+# FLEET is the server's host:port. It is on the tailnet, so only a board that
+# has joined can ask it anything, and nothing here knows what it will answer.
 set -eu
 
-FLEET="${ROOKERY2_FLEET:-rookery2.tailbff67c.ts.net:5000}"
-
 [ "$(id -u)" -eq 0 ] || { echo "run this as root" >&2; exit 1; }
+[ -n "${FLEET:-}" ] || { echo "FLEET is unset: the fleet server's host:port" >&2; exit 1; }
 
-# ansible comes from pip, not the distro. Ubuntu 22.04 ships ansible 2.10, whose
-# filter plugins import environmentfilter — removed in Jinja2 3.1 — and a Jetson
-# that has ever pip installed anything already has a newer Jinja2, so every
-# template fails at parse time. --break-system-packages is accepted whether or
-# not the distro marks its python externally managed.
-echo "== installing what an update needs"
-apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -yq curl python3-pip python3-requests
-python3 -m pip install --break-system-packages --upgrade ansible-core
-# The play starts containers through community.docker, which ansible-core does
-# not carry; its modules reach the daemon through python3-requests. Without the
-# collection the update fails while loading, before it names the board.
-ansible-galaxy collection install community.docker
-
-# A class runs what it names in containers, and the update stops on a board with
-# no runtime rather than install one. A runtime already here is kept: on a
-# Jetson it may be the vendor's.
-command -v docker >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -yq docker.io
-
-# Before the update, because the tailnet is what authorises the pull: the board
-# holds no credential for the fleet, and being on the network is the whole of
-# its claim (ADR 0001).
-#
 # The tag is the point: it carries the vehicle permissions and Tailscale SSH, so
 # who may reach this board is an ACL on the tailnet and not a rule kept here. A
 # tagged node belongs to the tag, so it does not expire with whoever enrolled it.
@@ -46,13 +20,13 @@ command -v docker >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -
 # node once its board has been off long enough, and the board then has no
 # node to come back to.
 echo "== tailnet"
+command -v curl >/dev/null || { apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq curl; }
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 
 # The board keeps this key, and it is the only thing it keeps. Tailscale
 # deleted three nodes while their boards were powered off, and each board came
-# back needing a login nobody was there to give it (rookery2#274). The first
-# update below installs rookery2-tailnet, which reads the key from here every
-# minute until the board is back on the tailnet.
+# back needing a login nobody was there to give it. The board reads the key
+# from here to log itself back in.
 #
 # Staged first, kept only if the join works. A board that already has a working
 # key must not lose it to one that does not join: it would then be a board that
@@ -64,7 +38,8 @@ command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh |
 # either end — argv is world-readable through /proc.
 KEY=/etc/skyrun/tailnet-authkey
 STAGED=$KEY.staged
-trap 'rm -f "$STAGED"' EXIT
+START=$(mktemp)
+trap 'rm -f "$STAGED" "$START"' EXIT
 
 if [ -n "${TS_AUTHKEY:-}" ]; then
     install -d -m 755 /etc/skyrun
@@ -99,47 +74,18 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
         echo "== the key this board recovers with is at $KEY"
     else
         echo "== this board did not have to log in, so the key went unchecked."
-        echo "   Keeping the one at $KEY. To replace it, see rookery2's"
-        echo "   docs/provisioning-a-board.md."
+        echo "   Keeping the one at $KEY."
     fi
 fi
 
-# The fleet hands this board its desired state, which carries the update command
-# itself. Running that command rather than repeating what it does means one
-# answer to how a board updates instead of two that drift.
-# tailscale up returns before MagicDNS can answer, and the next line asks for
-# the fleet by name. Found re-enrolling weka: the join succeeded and the update
-# died on "Could not resolve host: rookery2" a second later.
-echo "== waiting for the fleet"
+# Downloaded whole before it runs, so a dropped connection is not half a
+# script. tailscale up returns before the tailnet's names resolve, so the first
+# asks can fail on a board that joined a second ago.
+echo "== handing over to $FLEET"
 i=0
-while [ $i -lt 30 ] && ! curl -fsS -o /dev/null --max-time 5 "https://$FLEET/state"; do
-    i=$((i + 1)); sleep 2
+until curl -fsS --max-time 30 -o "$START" "https://$FLEET/start"; do
+    i=$((i + 1))
+    [ $i -lt 30 ] || { echo "$FLEET did not answer with a start script" >&2; exit 1; }
+    sleep 2
 done
-
-echo "== first update"
-install -d /var/lib/rookery2
-curl -fsS "https://$FLEET/state" | tar -xzf - -C /var/lib/rookery2
-install -m 755 /var/lib/rookery2/ansible/roles/update/files/rookery2-update /usr/local/sbin/
-rookery2-update
-
-# The update names the board from its serial, and the tailnet node took whatever
-# name L4T shipped with. Rename it, so the fleet knows this board by the name its
-# own silicon gave it — which is also the name fetch matches a caller against.
-#
-# `set`, not a second `up`: a board reached only over the tailnet should not be
-# asked to reauthenticate to change one field.
-tailscale set --hostname="$(hostnamectl --static)"
-
-cat <<MSG
-
-== enrolled.
-
-This board updates when someone runs rookery2-update. To claim it, take the
-serial the update printed above and write vehicles/<name>/spec.yaml:
-
-  class: <a class in rookery2>
-  channel: canary
-  serial: "<the serial, quoted>"
-
-Commit that, then run rookery2-update here again.
-MSG
+sh "$START"
