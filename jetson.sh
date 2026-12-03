@@ -11,7 +11,7 @@
 # the rest, so that enrolment is described in one place and this stays short.
 set -eu
 
-FLEET="${ROOKERY2_FLEET:-rookery2.tailbff67c.ts.net:5000}"
+FLEET="${ROOKERY2_FLEET:-rookery2-azure.tailbff67c.ts.net:5000}"
 
 [ "$(id -u)" -eq 0 ] || { echo "run this as root" >&2; exit 1; }
 
