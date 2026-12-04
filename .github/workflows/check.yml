@@ -10,7 +10,7 @@ on:
 
 jobs:
   check:
-    runs-on: azure-x64
+    runs-on: azure-x64-public
     steps:
       - uses: actions/checkout@v5
 
