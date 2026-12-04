@@ -8,6 +8,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# PR revisions replace only earlier runs of that PR. Every other run is unique.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: azure-x64-public
